@@ -7,6 +7,11 @@
 (define-constant err-equipment-offline (err u105))
 (define-constant err-booking-expired (err u106))
 
+(define-constant err-review-exists (err u107))
+(define-constant err-cannot-self-review (err u108))
+(define-constant err-invalid-rating (err u109))
+(define-constant err-booking-not-completed (err u110))
+
 (define-data-var next-equipment-id uint u1)
 (define-data-var next-booking-id uint u1)
 
@@ -145,4 +150,79 @@
 
 (define-read-only (is-equipment-available-at (equipment-id uint) (hour uint))
   (ok true)
+)
+
+
+(define-map equipment-reviews
+  { equipment-id: uint, reviewer: principal }
+  {
+    booking-id: uint,
+    rating: uint,
+    review-text: (string-ascii 300),
+    timestamp: uint
+  }
+)
+
+(define-map equipment-stats
+  uint
+  {
+    total-ratings: uint,
+    rating-sum: uint,
+    review-count: uint
+  }
+)
+
+(define-public (submit-review (equipment-id uint) (booking-id uint) (rating uint) (review-text (string-ascii 300)))
+  (let
+    (
+      (booking-data (unwrap! (map-get? bookings booking-id) err-not-found))
+      (equipment-data (unwrap! (map-get? equipment equipment-id) err-not-found))
+      (review-key { equipment-id: equipment-id, reviewer: tx-sender })
+      (current-stats (default-to { total-ratings: u0, rating-sum: u0, review-count: u0 } 
+                                 (map-get? equipment-stats equipment-id)))
+    )
+    (asserts! (is-eq (get user booking-data) tx-sender) err-unauthorized)
+    (asserts! (is-eq (get equipment-id booking-data) equipment-id) err-not-found)
+    (asserts! (not (is-eq tx-sender (get owner equipment-data))) err-cannot-self-review)
+    (asserts! (and (>= rating u1) (<= rating u5)) err-invalid-rating)
+    (asserts! (is-none (map-get? equipment-reviews review-key)) err-review-exists)
+    
+    (map-set equipment-reviews review-key {
+      booking-id: booking-id,
+      rating: rating,
+      review-text: review-text,
+      timestamp: stacks-block-height
+    })
+    
+    (map-set equipment-stats equipment-id {
+      total-ratings: (+ (get total-ratings current-stats) rating),
+      rating-sum: (+ (get rating-sum current-stats) rating),
+      review-count: (+ (get review-count current-stats) u1)
+    })
+    
+    (ok true)
+  )
+)
+
+(define-read-only (get-equipment-review (equipment-id uint) (reviewer principal))
+  (map-get? equipment-reviews { equipment-id: equipment-id, reviewer: reviewer })
+)
+
+(define-read-only (get-equipment-rating (equipment-id uint))
+  (let
+    (
+      (stats (map-get? equipment-stats equipment-id))
+    )
+    (match stats
+      some-stats (if (> (get review-count some-stats) u0)
+                    (ok (/ (get total-ratings some-stats) (get review-count some-stats)))
+                    (ok u0))
+      (ok u0)
+    )
+  )
+)
+
+(define-read-only (get-equipment-stats (equipment-id uint))
+  (default-to { total-ratings: u0, rating-sum: u0, review-count: u0 } 
+              (map-get? equipment-stats equipment-id))
 )
