@@ -226,3 +226,150 @@
   (default-to { total-ratings: u0, rating-sum: u0, review-count: u0 } 
               (map-get? equipment-stats equipment-id))
 )
+
+
+(define-map equipment-analytics
+  uint
+  {
+    total-bookings: uint,
+    completed-bookings: uint,
+    total-hours-booked: uint,
+    total-revenue: uint,
+    peak-hour: uint,
+    peak-hour-bookings: uint
+  }
+)
+
+(define-map hourly-usage-stats
+  { equipment-id: uint, hour: uint }
+  uint
+)
+
+(define-map user-reputation
+  principal
+  {
+    total-bookings: uint,
+    completed-bookings: uint,
+    cancelled-bookings: uint,
+    reputation-score: uint
+  }
+)
+
+(define-public (record-booking-completion (booking-id uint))
+  (let
+    (
+      (booking-data (unwrap! (map-get? bookings booking-id) err-not-found))
+      (equipment-id (get equipment-id booking-data))
+      (user-principal (get user booking-data))
+      (duration (- (get end-time booking-data) (get start-time booking-data)))
+      (start-hour (get start-time booking-data))
+      (current-analytics (default-to 
+        { total-bookings: u0, completed-bookings: u0, total-hours-booked: u0, 
+          total-revenue: u0, peak-hour: u0, peak-hour-bookings: u0 }
+        (map-get? equipment-analytics equipment-id)))
+      (hourly-key { equipment-id: equipment-id, hour: start-hour })
+      (current-hourly (default-to u0 (map-get? hourly-usage-stats hourly-key)))
+      (user-rep (default-to 
+        { total-bookings: u0, completed-bookings: u0, cancelled-bookings: u0, reputation-score: u100 }
+        (map-get? user-reputation user-principal)))
+    )
+    (asserts! (is-eq tx-sender (get user booking-data)) err-unauthorized)
+    (asserts! (get is-active booking-data) err-booking-expired)
+    
+    (map-set equipment-analytics equipment-id {
+      total-bookings: (get total-bookings current-analytics),
+      completed-bookings: (+ (get completed-bookings current-analytics) u1),
+      total-hours-booked: (+ (get total-hours-booked current-analytics) duration),
+      total-revenue: (+ (get total-revenue current-analytics) (get total-cost booking-data)),
+      peak-hour: (if (> (+ current-hourly u1) (get peak-hour-bookings current-analytics))
+                   start-hour
+                   (get peak-hour current-analytics)),
+      peak-hour-bookings: (if (> (+ current-hourly u1) (get peak-hour-bookings current-analytics))
+                           (+ current-hourly u1)
+                           (get peak-hour-bookings current-analytics))
+    })
+    
+    (map-set hourly-usage-stats hourly-key (+ current-hourly u1))
+    
+    (let
+      (
+        (new-completed (+ (get completed-bookings user-rep) u1))
+        (new-total (get total-bookings user-rep))
+        (new-score (if (> new-total u0) 
+                     (/ (* new-completed u100) new-total) 
+                     u100))
+      )
+      (map-set user-reputation user-principal {
+        total-bookings: new-total,
+        completed-bookings: new-completed,
+        cancelled-bookings: (get cancelled-bookings user-rep),
+        reputation-score: new-score
+      })
+    )
+    
+    (ok true)
+  )
+)
+
+(define-public (update-user-stats-on-booking (equipment-id uint) (booking-id uint))
+  (let
+    (
+      (booking-data (unwrap! (map-get? bookings booking-id) err-not-found))
+      (user-principal (get user booking-data))
+      (current-analytics (default-to 
+        { total-bookings: u0, completed-bookings: u0, total-hours-booked: u0, 
+          total-revenue: u0, peak-hour: u0, peak-hour-bookings: u0 }
+        (map-get? equipment-analytics equipment-id)))
+      (user-rep (default-to 
+        { total-bookings: u0, completed-bookings: u0, cancelled-bookings: u0, reputation-score: u100 }
+        (map-get? user-reputation user-principal)))
+    )
+    (map-set equipment-analytics equipment-id 
+      (merge current-analytics { total-bookings: (+ (get total-bookings current-analytics) u1) }))
+    
+    (let
+      (
+        (new-total (+ (get total-bookings user-rep) u1))
+        (new-completed (get completed-bookings user-rep))
+        (new-score (if (> new-total u0) 
+                     (/ (* new-completed u100) new-total) 
+                     u100))
+      )
+      (map-set user-reputation user-principal {
+        total-bookings: new-total,
+        completed-bookings: new-completed,
+        cancelled-bookings: (get cancelled-bookings user-rep),
+        reputation-score: new-score
+      })
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (get-equipment-analytics (equipment-id uint))
+  (default-to 
+    { total-bookings: u0, completed-bookings: u0, total-hours-booked: u0, 
+      total-revenue: u0, peak-hour: u0, peak-hour-bookings: u0 }
+    (map-get? equipment-analytics equipment-id))
+)
+
+(define-read-only (get-user-reputation (user principal))
+  (default-to 
+    { total-bookings: u0, completed-bookings: u0, cancelled-bookings: u0, reputation-score: u100 }
+    (map-get? user-reputation user))
+)
+
+(define-read-only (get-hourly-usage (equipment-id uint) (hour uint))
+  (default-to u0 (map-get? hourly-usage-stats { equipment-id: equipment-id, hour: hour }))
+)
+
+(define-read-only (get-equipment-utilization-rate (equipment-id uint))
+  (let
+    (
+      (analytics (get-equipment-analytics equipment-id))
+    )
+    (if (> (get total-bookings analytics) u0)
+      (/ (* (get completed-bookings analytics) u100) (get total-bookings analytics))
+      u0)
+  )
+)
