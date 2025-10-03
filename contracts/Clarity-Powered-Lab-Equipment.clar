@@ -12,6 +12,13 @@
 (define-constant err-invalid-rating (err u109))
 (define-constant err-booking-not-completed (err u110))
 
+(define-constant milestone-bronze u100)
+(define-constant milestone-silver u500)
+(define-constant milestone-gold u1500)
+(define-constant milestone-platinum u5000)
+(define-constant err-insufficient-points (err u200))
+(define-constant err-invalid-discount (err u201))
+
 (define-data-var next-equipment-id uint u1)
 (define-data-var next-booking-id uint u1)
 
@@ -371,5 +378,98 @@
     (if (> (get total-bookings analytics) u0)
       (/ (* (get completed-bookings analytics) u100) (get total-bookings analytics))
       u0)
+  )
+)
+
+(define-map user-loyalty-points
+  principal
+  {
+    total-points: uint,
+    lifetime-points: uint,
+    tier-level: uint,
+    last-reward-block: uint
+  }
+)
+
+(define-map tier-benefits
+  uint
+  {
+    discount-percentage: uint,
+    bonus-multiplier: uint
+  }
+)
+
+(map-set tier-benefits u0 { discount-percentage: u0, bonus-multiplier: u1 })
+(map-set tier-benefits u1 { discount-percentage: u5, bonus-multiplier: u2 })
+(map-set tier-benefits u2 { discount-percentage: u10, bonus-multiplier: u3 })
+(map-set tier-benefits u3 { discount-percentage: u15, bonus-multiplier: u4 })
+(map-set tier-benefits u4 { discount-percentage: u25, bonus-multiplier: u5 })
+
+(define-public (earn-loyalty-points (base-points uint))
+  (let
+    (
+      (current-data (default-to 
+        { total-points: u0, lifetime-points: u0, tier-level: u0, last-reward-block: u0 }
+        (map-get? user-loyalty-points tx-sender)))
+      (current-tier (get tier-level current-data))
+      (tier-data (unwrap! (map-get? tier-benefits current-tier) err-not-found))
+      (bonus-points (* base-points (get bonus-multiplier tier-data)))
+      (new-total (+ (get total-points current-data) bonus-points))
+      (new-lifetime (+ (get lifetime-points current-data) bonus-points))
+      (new-tier (if (>= new-lifetime milestone-platinum) u4
+                  (if (>= new-lifetime milestone-gold) u3
+                    (if (>= new-lifetime milestone-silver) u2
+                      (if (>= new-lifetime milestone-bronze) u1 u0)))))
+    )
+    (map-set user-loyalty-points tx-sender {
+      total-points: new-total,
+      lifetime-points: new-lifetime,
+      tier-level: new-tier,
+      last-reward-block: stacks-block-height
+    })
+    (ok new-total)
+  )
+)
+
+(define-public (claim-tier-discount (equipment-id uint) (booking-hours uint))
+  (let
+    (
+      (user-data (unwrap! (map-get? user-loyalty-points tx-sender) err-not-found))
+      (equipment-data (unwrap! (map-get? equipment equipment-id) err-not-found))
+      (tier-data (unwrap! (map-get? tier-benefits (get tier-level user-data)) err-not-found))
+      (base-cost (* (get hourly-rate equipment-data) booking-hours))
+      (discount-amount (/ (* base-cost (get discount-percentage tier-data)) u100))
+      (final-cost (- base-cost discount-amount))
+    )
+    (asserts! (> (get tier-level user-data) u0) err-invalid-discount)
+    (ok { original-cost: base-cost, discounted-cost: final-cost, savings: discount-amount })
+  )
+)
+
+(define-read-only (get-user-loyalty-tier (user principal))
+  (default-to 
+    { total-points: u0, lifetime-points: u0, tier-level: u0, last-reward-block: u0 }
+    (map-get? user-loyalty-points user))
+)
+
+(define-read-only (get-tier-benefits-info (tier uint))
+  (map-get? tier-benefits tier)
+)
+
+(define-read-only (calculate-next-milestone (user principal))
+  (let
+    (
+      (user-data (get-user-loyalty-tier user))
+      (lifetime (get lifetime-points user-data))
+    )
+    (if (< lifetime milestone-bronze)
+      (ok { next-tier: u1, points-needed: (- milestone-bronze lifetime) })
+      (if (< lifetime milestone-silver)
+        (ok { next-tier: u2, points-needed: (- milestone-silver lifetime) })
+        (if (< lifetime milestone-gold)
+          (ok { next-tier: u3, points-needed: (- milestone-gold lifetime) })
+          (if (< lifetime milestone-platinum)
+            (ok { next-tier: u4, points-needed: (- milestone-platinum lifetime) })
+            (ok { next-tier: u4, points-needed: u0 })))))
   )
 )
