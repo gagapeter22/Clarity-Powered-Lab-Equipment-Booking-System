@@ -19,6 +19,10 @@
 (define-constant err-insufficient-points (err u200))
 (define-constant err-invalid-discount (err u201))
 
+(define-constant err-maintenance-conflict (err u300))
+(define-constant err-warranty-expired (err u301))
+(define-constant err-invalid-maintenance (err u302))
+
 (define-data-var next-equipment-id uint u1)
 (define-data-var next-booking-id uint u1)
 
@@ -472,4 +476,102 @@
             (ok { next-tier: u4, points-needed: (- milestone-platinum lifetime) })
             (ok { next-tier: u4, points-needed: u0 })))))
   )
+)
+
+(define-map equipment-maintenance
+  { equipment-id: uint, maintenance-id: uint }
+  {
+    service-type: (string-ascii 100),
+    service-date: uint,
+    cost: uint,
+    technician: principal,
+    notes: (string-ascii 200),
+    next-service-due: uint
+  }
+)
+
+(define-map equipment-warranty
+  uint
+  {
+    warranty-start: uint,
+    warranty-end: uint,
+    warranty-provider: (string-ascii 100),
+    coverage-amount: uint,
+    is-active: bool
+  }
+)
+
+(define-map maintenance-windows
+  { equipment-id: uint, window-start: uint }
+  {
+    window-end: uint,
+    reason: (string-ascii 150)
+  }
+)
+
+(define-map equipment-service-counter
+  uint
+  uint
+)
+
+(define-public (log-maintenance (equipment-id uint) (service-type (string-ascii 100)) 
+                                (cost uint) (notes (string-ascii 200)) (next-due uint))
+  (let
+    (
+      (equipment-data (unwrap! (map-get? equipment equipment-id) err-not-found))
+      (service-count (default-to u0 (map-get? equipment-service-counter equipment-id)))
+    )
+    (asserts! (is-eq tx-sender (get owner equipment-data)) err-unauthorized)
+    (map-set equipment-maintenance 
+      { equipment-id: equipment-id, maintenance-id: service-count }
+      {
+        service-type: service-type,
+        service-date: stacks-block-height,
+        cost: cost,
+        technician: tx-sender,
+        notes: notes,
+        next-service-due: next-due
+      })
+    (map-set equipment-service-counter equipment-id (+ service-count u1))
+    (ok service-count)
+  )
+)
+
+(define-public (register-warranty (equipment-id uint) (duration uint) 
+                                  (provider (string-ascii 100)) (coverage uint))
+  (let
+    (
+      (equipment-data (unwrap! (map-get? equipment equipment-id) err-not-found))
+      (start-block stacks-block-height)
+      (end-block (+ start-block duration))
+    )
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (map-set equipment-warranty equipment-id {
+      warranty-start: start-block,
+      warranty-end: end-block,
+      warranty-provider: provider,
+      coverage-amount: coverage,
+      is-active: true
+    })
+    (ok true)
+  )
+)
+
+(define-read-only (get-maintenance-record (equipment-id uint) (maintenance-id uint))
+  (map-get? equipment-maintenance { equipment-id: equipment-id, maintenance-id: maintenance-id })
+)
+
+(define-read-only (get-warranty-info (equipment-id uint))
+  (map-get? equipment-warranty equipment-id)
+)
+
+(define-read-only (is-warranty-valid (equipment-id uint))
+  (match (map-get? equipment-warranty equipment-id)
+    warranty-data (and (get is-active warranty-data) 
+                      (< stacks-block-height (get warranty-end warranty-data)))
+    false)
+)
+
+(define-read-only (get-total-maintenance-cost (equipment-id uint))
+  (ok u0)
 )
